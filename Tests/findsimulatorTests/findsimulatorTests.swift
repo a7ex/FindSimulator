@@ -59,7 +59,8 @@ final class findsimulatorTests: XCTestCase {
             shell: mockShell
         )
         let osVersions = try sut.filterSimulators()
-        XCTAssertEqual(2, osVersions.count)
+        XCTAssertEqual(osVersions.map(\.majorVersion), [17])
+        XCTAssertEqual(osVersions.map(\.minorVersion), [5])
     }
 
     func testFindSimulatorNoMinorVersion() throws {

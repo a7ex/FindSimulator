@@ -21,6 +21,8 @@ struct OsVersion {
     let majorVersion: Int
     let minorVersion: Int
     let simulators: [SimulatorInfo]
+
+    var version: (Int, Int) { (majorVersion, minorVersion) }
 }
 
 extension OsVersion {

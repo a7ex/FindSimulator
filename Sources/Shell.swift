@@ -54,7 +54,7 @@ struct ShellCommand: Shell {
     }
 }
 
-private extension NSError {
+extension NSError {
     convenience init(message: String, status: Int = 1) {
         let domain = Bundle.main.object(forInfoDictionaryKey: "CFBundleIdentifier") as? String ?? "com.farbflash"
         self.init(domain: "\(domain).error", code: status, userInfo: [NSLocalizedDescriptionKey: message])

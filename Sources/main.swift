@@ -21,14 +21,17 @@ struct findsimulator: ParsableCommand {
     @Option(name: .shortAndLong, help: "A regex pattern to match the device name. Does only apply without '--pairs' option.")
     var regexPattern = ""
 
-    @Option(name: .shortAndLong, help: "The major OS version. Can be something like '12' or '14', 'all' or 'latest', which is the latest installed major version. Does only apply without '--pairs' option.")
+    @Option(name: .shortAndLong, help: "The major OS version, 'all' or 'latest'. 'latest' selects the newest major and minor version. Ignored with --pairs.")
     var majorOSVersion = "all"
 
-    @Option(name: .shortAndLong, help: "The minor OS version. Can be something like '2' or '4', 'all' or 'latest', which is the latest installed minor version of a given major version. Note, if 'majorOSVersion' is set to 'latest', then minor version will also be 'latest'. Does only apply without '-pairs' option.")
+    @Option(name: .shortAndLong, help: "The minor OS version, 'all' or 'latest'. Ignored with -m latest or --pairs.")
     var subOSVersion = "all"
 
     @Option(name: .shortAndLong, help: "Filter by bootstate. Can be 'all', 'booted' or 'shutdown'. Defaults to 'all'.")
     var bootState = "all"
+
+    @Flag(help: "Exclude runtimes newer than the selected Xcode's simulator SDK before resolving 'latest'. Checks both devices with --pairs.")
+    var currentXcode = false
 
     @Flag(name: .shortAndLong, help: "Find iPhone Simulator in available iPhone/Watch Pairs.")
     var pairs: Int
@@ -55,7 +58,8 @@ struct findsimulator: ParsableCommand {
             majorVersionFilter: majorOSVersion,
             minorVersionFilter: subOSVersion,
             nameFilter: nameContains,
-            regexPattern: regexPattern
+            regexPattern: regexPattern,
+            currentXcode: currentXcode
         )
         if pairs == 1 {
             let sims = (try controller.filterSimulatorPairs()).sorted(by: { $0.name > $1.name})
@@ -71,7 +75,7 @@ struct findsimulator: ParsableCommand {
                 }
             }
         } else {
-            let versions = (try controller.filterSimulators()).sorted(by: { $0.versionString > $1.versionString})
+            let versions = try controller.filterSimulators(bootState: bootState).sorted { $0.version > $1.version }
             if listAll == 1 {
                 versions.forEach { osVersion in
                     osVersion.simulators.sorted(by: { $0.name > $1.name}).forEach {
@@ -84,8 +88,7 @@ struct findsimulator: ParsableCommand {
                 for version in versions {
                     if let first = version.simulators
                         .sorted(by: { $0.name > $1.name})
-                        .filter( { bootState == "all" || $0.state.lowercased() == bootState })
-                        .first(where: { $0.isAvailable ?? false }) {
+                        .first {
                         platformString = version.platform
                         udid = first.udid
                         break

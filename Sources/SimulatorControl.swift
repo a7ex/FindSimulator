@@ -7,8 +7,7 @@
 
 import Foundation
 
-/// Interface to the simctl command line tool, which is part of the Xcode tools suite
-
+/// Interface to the simctl and xcrun command-line tools.
 struct SimulatorControl {
     /// The os type. It can be either 'ios', 'watchos' or 'tvos'.
     /// Note: Does only apply to filterSimulators().
@@ -19,7 +18,8 @@ struct SimulatorControl {
     let majorVersionFilter: String
 
     /// The minor OS version. Can be something like '2' or '4', 'all' or 'latest', which is the latest installed minor version of a given major version.
-    /// Note,: If 'majorOSVersion' is set to 'latest', then minor version will also be 'latest'. Does only apply to filterSimulators().
+    /// Note: If 'majorOSVersion' is set to 'latest', the minor version will also be 'latest'.
+    /// Only applies to filterSimulators().
     let minorVersionFilter: String
 
     /// A more flexible regex check on the name of the simulator.
@@ -28,6 +28,7 @@ struct SimulatorControl {
     /// A simple "string.contains" check on the name of the simulator.
     let nameFilter: String
 
+    private let currentXcode: Bool
     private let shell: Shell
     private let decoder = JSONDecoder()
 
@@ -39,6 +40,7 @@ struct SimulatorControl {
         minorVersionFilter: String,
         nameFilter: String,
         regexPattern: String,
+        currentXcode: Bool = false,
         shell: Shell = ShellCommand()
     ) {
         self.osFilter = osFilter
@@ -46,66 +48,98 @@ struct SimulatorControl {
         self.minorVersionFilter = minorVersionFilter
         self.nameFilter = nameFilter
         self.regexPattern = regexPattern
+        self.currentXcode = currentXcode
         self.shell = shell
     }
 
-    /// Find simulators
-    /// - Returns: Array of OsVersions objects containing available simulators, which match the specified filters.
-    func filterSimulators() throws -> [OsVersion] {
-        let rslt = simulatorList(pattern: nameFilter)
-        switch rslt {
-        case .success(let pairs):
-            let (majorVersion, subVersion) = computeVersions(in: pairs, os: osFilter)
-           return pairs
-                .enabledOSVersions
-                .filteredByRegex(pattern: regexPattern)
-                .filter { $0.isEligible(for: osFilter, major: majorVersion, minor: subVersion)}
-
-        case .failure(let error):
-            throw(error)
+    /// Returns matching simulators grouped by runtime.
+    ///
+    /// - Parameter bootState: Use `"booted"` or `"shutdown"` to filter by state. The default `"all"` includes every state.
+    /// - Returns: One `OsVersion` per runtime containing matching simulators, or an empty array if no simulators match.
+    func filterSimulators(bootState: String = "all") throws -> [OsVersion] {
+        let list = try simulatorList(pattern: nameFilter).get()
+        let versions = try availableVersions(in: list, for: osFilter)
+        // By default, 'latest' refers to installed versions before device filters.
+        if currentXcode {
+            let matches = versions.matchingDevices(regexPattern: regexPattern, bootState: bootState)
+            return filterVersions(matches)
         }
+        return filterVersions(versions).matchingDevices(regexPattern: regexPattern, bootState: bootState)
     }
 
-    /// Find iPhone simulators with paired AppleWatch simulators
+    /// Find iPhone simulators with paired Apple Watch simulators.
     /// - Returns: Array of SimulatorInfo objects containing available iPhone simulators, which have paired AppleWatch simulators.
     func filterSimulatorPairs() throws -> [SimulatorInfo] {
-        var simulators = [SimulatorInfo]()
-        let rslt = phonesPairedWithWatch()
-        switch rslt {
-        case .success(let pairs):
-            for (_, pair) in pairs.pairs where pair.isAvailable {
-                if nameFilter.isEmpty || pair.phone.name.contains(nameFilter) {
-                    simulators.append(pair.phone)
-                }
-            }
-        case .failure(let error):
-            throw(error)
+        let pairs = try phonesPairedWithWatch().get().pairs.values.filter {
+            $0.isAvailable && (nameFilter.isEmpty || $0.phone.name.contains(nameFilter))
         }
-        return simulators
+        guard currentXcode, !pairs.isEmpty else { return pairs.map(\.phone) }
+
+        // Pair records omit OS versions. Look up both devices by UDID in the full list.
+        let list = try simulatorList(pattern: "").get()
+        let phones = try availableVersions(in: list, for: "ios")
+        let watches = try availableVersions(in: list, for: "watchos")
+        let ids = Set((phones + watches).flatMap(\.simulators).map(\.udid))
+        return pairs.filter { ids.contains($0.phone.udid) && ids.contains($0.watch.udid) }.map(\.phone)
     }
 
     // MARK: - Private interface
 
-    private func computeVersions(in simlist: SimulatorListResult, os: String) -> (majorVersion: Int, minorVersion: Int) {
-        let majorVersion: Int
-        let subVersion: Int
+    private func filterVersions(_ candidates: [OsVersion]) -> [OsVersion] {
         if majorVersionFilter.lowercased() == "latest" {
-            majorVersion = simlist.latestEnabledVersion(for: os)
-            if minorVersionFilter.lowercased() == "latest" {
-                subVersion = simlist.latestEnabledSubVersion(for: os, and: majorVersion)
-            } else {
-                subVersion = Int(minorVersionFilter) ?? 0
-            }
-        } else {
-            majorVersion = Int(majorVersionFilter) ?? 0
-            if minorVersionFilter.lowercased() == "latest",
-               majorVersion > 0 {
-                subVersion = simlist.latestEnabledSubVersion(for: os, and: majorVersion)
-            } else {
-                subVersion = Int(minorVersionFilter) ?? 0
-            }
+            guard let latest = candidates.max(by: { $0.version < $1.version }) else { return [] }
+            return candidates.filter { $0.version == latest.version }
         }
-        return (majorVersion: majorVersion, minorVersion: subVersion)
+
+        var versions = candidates
+        if let minor = Int(minorVersionFilter),
+           minor > 0 || (currentXcode && minor == 0) {
+            versions.removeAll { $0.minorVersion != minor }
+        }
+        let major = Int(majorVersionFilter)
+        if let major,
+           major > 0 {
+            versions.removeAll { $0.majorVersion != major }
+        }
+
+        if minorVersionFilter.lowercased() == "latest", (major ?? 0) > 0,
+           let minor = versions.map(\.minorVersion).max() {
+            versions.removeAll { $0.minorVersion != minor }
+        }
+        return versions
+    }
+
+    private func availableVersions(in list: SimulatorListResult, for platform: String) throws -> [OsVersion] {
+        let limit = currentXcode ? try sdkVersion(for: platform) : nil
+        return list.devices.compactMap { identifier, devices in
+            let available = devices.filter { $0.isAvailable == true }
+            guard !available.isEmpty,
+                  let os = OsVersion(string: identifier, simulators: available),
+                  os.name.lowercased() == platform.lowercased() else { return nil }
+            if let limit, os.version > limit { return nil }
+            return os
+        }
+    }
+
+    private func sdkVersion(for platform: String) throws -> (Int, Int) {
+        let sdk: String
+        switch platform.lowercased() {
+        case "ios": sdk = "iphonesimulator"
+        case "watchos": sdk = "watchsimulator"
+        case "tvos": sdk = "appletvsimulator"
+        default: throw NSError(message: "Unsupported platform for --current-xcode: \(platform)")
+        }
+
+        let data = try shell.execute(program: "/usr/bin/xcrun", with: ["--sdk", sdk, "--show-sdk-version"]).get()
+        let version = String(decoding: data, as: UTF8.self).trimmingCharacters(in: .whitespacesAndNewlines)
+        let parts = version.split(separator: ".", omittingEmptySubsequences: false)
+        guard (2...3).contains(parts.count),
+              let major = Int(parts[0]), major > 0,
+              let minor = Int(parts[1]), minor >= 0,
+              parts.count == 2 || UInt(parts[2]) != nil else {
+            throw NSError(message: "Invalid SDK version for \(sdk): '\(version)'")
+        }
+        return (major, minor)
     }
 
     // MARK: - Interface to simctl command line tool
@@ -132,58 +166,19 @@ struct SimulatorControl {
     }
 }
 
-/// Map result from simctl call
-private extension SimulatorListResult {
-    var enabledOSVersions: [OsVersion] {
-        return osversions.filter { $0.containsEnabledSimulators }
-    }
-    func latestEnabledVersion(for platform: String) -> Int {
-        return enabledOSVersions
-            .filter { platform.lowercased() == $0.name.lowercased() }
-            .sorted(by: { $0.majorVersion > $1.majorVersion }).first?.majorVersion ?? 0
-    }
-    func latestEnabledSubVersion(for platform: String, and majorVersion: Int) -> Int {
-        return enabledOSVersions
-            .filter { platform.lowercased() == $0.name.lowercased() }
-            .filter { $0.majorVersion == majorVersion }
-            .sorted(by: { $0.minorVersion > $1.minorVersion }).first?.minorVersion ?? 0
-    }
-    private var osversions: [OsVersion] {
-        return devices
-            .enumerated()
-            .compactMap { OsVersion(string: $0.element.key, simulators: $0.element.value) }
-    }
-}
+private extension Array where Element == OsVersion {
+    func matchingDevices(regexPattern: String, bootState: String) -> [OsVersion] {
+        let regex = regexPattern.isEmpty ? nil : try? Regex(regexPattern)
+        guard regex != nil || bootState != "all" else { return self }
 
-extension Array where Element == OsVersion {
-    func filteredByRegex(pattern regexPattern: String) -> [OsVersion] {
-        guard let regex = try? Regex(regexPattern) else {
-            return self
-        }
-        return compactMap { osversion in
-            let filteredSimulators = osversion.simulators.filter { simulator in
-                return !simulator.name.ranges(of: regex).isEmpty
+        return compactMap { os in
+            let matches = os.simulators.filter { simulator in
+                guard bootState == "all" || simulator.state.lowercased() == bootState else { return false }
+                guard let regex else { return true }
+                return simulator.name.contains(regex)
             }
-            if !filteredSimulators.isEmpty {
-                return OsVersion(
-                    name: osversion.name,
-                    majorVersion: osversion.majorVersion,
-                    minorVersion: osversion.minorVersion,
-                    simulators: filteredSimulators
-                )
-            }
-            return nil
+            guard !matches.isEmpty else { return nil }
+            return OsVersion(name: os.name, majorVersion: os.majorVersion, minorVersion: os.minorVersion, simulators: matches)
         }
-    }
-}
-
-private extension OsVersion {
-    var containsEnabledSimulators: Bool {
-        return !simulators.filter({ $0.isAvailable == true }).isEmpty
-    }
-    func isEligible(for osType: String, major: Int, minor: Int) -> Bool {
-        return (osType.lowercased() == name.lowercased()) &&
-        (major < 1 || majorVersion == major) &&
-        (minor < 1 || minorVersion == minor)
     }
 }

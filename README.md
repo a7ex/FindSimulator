@@ -6,7 +6,8 @@ Use simctl to find UDIDs of Xcode simulators to be used as 'destination' paramet
 Get the 'destination' specifier of the first available simulator, which matches the query.
 
 Specify whether to search for 'iOS', 'watchOS' or 'tvOS' simulators. Default is 'iOS'.
-You can also specify a major and minor version of the OS, you want to target or specify 'latest' to get the latest and greatest.
+Use `-m latest` to select the newest major and minor version. This ignores any `-s` value.
+For a fixed major version, use `-m 26` for all 26.x versions, `-m 26 -s latest` for the newest 26.x version or `-m 26 -s 2` for 26.2.
 
 There is also an option to list all matches along with all informations.
 Be aware, that the list output contains values for 'id' AND 'name'.
@@ -22,13 +23,40 @@ destination=$(findsimulator --os-type ios --major-os-version latest iPhone)
 xcrun xcodebuild test -workspace MyApp.xcworkspace -scheme MyApp -destination "$destination"
 ```
 
+### Use the selected Xcode on CI
+
+When several Xcode versions share a Mac, `simctl` can report simulators installed for a newer Xcode.
+Use `--current-xcode` to limit the results to the selected Xcode's simulator SDK version and earlier runtimes.
+
+```bash
+# List all matching iPhones up to the selected iOS simulator SDK.
+findsimulator --current-xcode -l iPhone
+
+# Pick one iPhone on the newest matching major and minor version.
+destination=$(findsimulator --current-xcode -m latest iPhone) || exit 1
+xcrun xcodebuild test -workspace MyApp.xcworkspace -scheme MyApp -destination "$destination"
+```
+
+For example, with the iOS 26.4 SDK and runtimes for iOS 26.2, 26.4, 26.5 and 27.2,
+the first command lists iPhones on 26.4 and 26.2. The second selects an iPhone on 26.4.
+If no matching iPhone is available on 26.4, it falls back to 26.2.
+
+FindSimulator reads the SDK version with `xcrun --sdk iphonesimulator --show-sdk-version`
+for iOS, `watchsimulator` for watchOS and `appletvsimulator` for tvOS.
+It follows `xcode-select` unless the job sets `DEVELOPER_DIR`.
+With `--pairs`, both the phone and watch must satisfy their respective SDK limits.
+
+The limit compares major and minor versions before resolving `latest`. If the SDK lookup
+fails, the command exits with an error. Without `--current-xcode`, there is no SDK limit.
+To check which destinations a particular scheme supports, use `xcodebuild -showdestinations`.
+
 ## Examples
-First match for iOS simulator (default) with the latest OS version (default) and containing 'iPhone 1' in it's name.
+Find the first iOS simulator whose name contains 'iPhone 1', starting with the newest runtime.
 ```
 findsimulator "iPhone 1"
 // platform=iOS Simulator,id=65213250-02E8-4FB2-8F75-F75C01430A57
 ```
-List all iOS simulators (default) with the latest OS version (default) and containing 'iPhone 1' in their name.
+List all iOS simulators whose names contain 'iPhone 1' across all installed runtimes.
 ```
 findsimulator -l "iPhone 1"
 //platform=iOS Simulator,OS=15.4,id=65213250-02E8-4FB2-8F75-F75C01430A57,name=iPhone 13 mini
@@ -68,7 +96,7 @@ findsimulator -o watchOS -m 8 -s latest --list-all
 
 Simulators with latest watchOS containing "Series 5" in their name:
 ```
-findsimulator -o watchOS "Series 5" --list-all
+findsimulator -o watchOS -m latest "Series 5" --list-all
 // platform=watchOS Simulator,OS=8.5,id=B56A7F31-8597-4E9F-842B-9D1706B1AD63,name=Apple Watch Series 5 - 44mm
 // platform=watchOS Simulator,OS=8.5,id=84E856B2-2B8D-46E3-B254-9EAED4AD36C3,name=Apple Watch Series 5 - 40mm
 ```
@@ -118,7 +146,7 @@ You should see the tool respond like this:
 OVERVIEW: Interface to simctl in order to get suitable strings for destinations
 for the xcodebuild command.
 
-USAGE: findsimulator [--os-type <os-type>] [--regex-pattern <regex-pattern>] [--major-os-version <major-os-version>] [--sub-os-version <sub-os-version>] [--boot-state <boot-state>] [--pairs ...] [--list-all ...] [--uuid-only ...] [--version ...] [<name-contains>]
+USAGE: findsimulator [--os-type <os-type>] [--regex-pattern <regex-pattern>] [--major-os-version <major-os-version>] [--sub-os-version <sub-os-version>] [--boot-state <boot-state>] [--current-xcode] [--pairs ...] [--list-all ...] [--uuid-only ...] [--version ...] [<name-contains>]
 
 ARGUMENTS:
   <name-contains>         A simple 'string contains' check on the name of the
@@ -133,20 +161,18 @@ OPTIONS:
                           A regex pattern to match the device name. Does only
                           apply without '--pairs' option.
   -m, --major-os-version <major-os-version>
-                          The major OS version. Can be something like '12' or
-                          '14', 'all' or 'latest', which is the latest
-                          installed major version. Does only apply without
-                          '--pairs' option. (default: all)
+                          The major OS version, 'all' or 'latest'. 'latest'
+                          selects the newest major and minor version. Ignored
+                          with --pairs. (default: all)
   -s, --sub-os-version <sub-os-version>
-                          The minor OS version. Can be something like '2' or
-                          '4', 'all' or 'latest', which is the latest installed
-                          minor version of a given major version. Note, if
-                          'majorOSVersion' is set to 'latest', then minor
-                          version will also be 'latest'. Does only apply
-                          without '-pairs' option. (default: all)
+                          The minor OS version, 'all' or 'latest'. Ignored with
+                          -m latest or --pairs. (default: all)
   -b, --boot-state <boot-state>
                           Filter by bootstate. Can be 'all', 'booted' or
                           'shutdown'. Defaults to 'all'. (default: all)
+  --current-xcode         Exclude runtimes newer than the selected Xcode's
+                          simulator SDK before resolving 'latest'. Checks both
+                          devices with --pairs.
   -p, --pairs             Find iPhone Simulator in available iPhone/Watch Pairs.
   -l, --list-all          List all available and matching simulators.
   -u, --uuid-only         Only return the UUID of the found simulator. Only
