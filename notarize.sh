@@ -24,6 +24,7 @@ usage()
 
 ## Default values for this app, so I can invoke this script without parameters
 productName="findsimulator"
+ROOT_DIR="$(cd "$(dirname "$0")" && pwd)"
 
 while [ "$1" != "" ]; do
     case $1 in
@@ -55,6 +56,8 @@ then
 	exit 1
 fi
 
+cd "$ROOT_DIR"
+
 # build the project for M1 and Intel:
 swift build -c release --arch arm64 --arch x86_64
 
@@ -62,7 +65,7 @@ swift build -c release --arch arm64 --arch x86_64
 if [ ! -d product ]; then
     mkdir product
 fi
-cp ".build/apple/Products/Release/$productName" "product/$productName"
+cp ".build/out/Products/Release/$productName" "product/$productName"
 
 # Now codesign the app with hardening (-o)
 codesign --sign "$teamId" -o runtime "product/$productName"
@@ -73,10 +76,10 @@ zip -r "product/${productName}.zip" "product/$productName"
 # upload to notary
 result=$(xcrun notarytool submit "product/${productName}.zip" -p "$profileName")
 
-echo "Result is: $result"
-echo "Check the status with:"
+jobID=$(echo $result | grep -oE 'id: [0-9a-f-]+' | sed 's/id: //' | head -n 1)
 
-id=$(grep -oP '(?<=id: )[a-f0-9-]+' <<< "$result")
+echo $result
+echo "Check the status with:"
 
 # ------------------------- Sample Output
 # Conducting pre-submission checks for xcresultparser.zip and initiating connection to the Apple notary service...
@@ -92,7 +95,7 @@ id=$(grep -oP '(?<=id: )[a-f0-9-]+' <<< "$result")
 #####################################################################################
 ################# Later call 'info' or 'log' to verify the result
 # info:
-echo "xcrun notarytool info $id -p FarbflashAppleDevAccount"
+echo "xcrun notarytool info $jobID -p FarbflashAppleDevAccount"
 
 # ------------------------- Sample Output
 # Successfully received submission info
@@ -103,7 +106,7 @@ echo "xcrun notarytool info $id -p FarbflashAppleDevAccount"
 # -------------------------
 
 # log:
-echo "xcrun notarytool log $id -p FarbflashAppleDevAccount"
+echo "xcrun notarytool log $jobID -p FarbflashAppleDevAccount"
 
 # ------------------------- Sample Output
 # {
