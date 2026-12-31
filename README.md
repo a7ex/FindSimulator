@@ -48,7 +48,22 @@ With `--pairs`, both the phone and watch must satisfy their respective SDK limit
 
 The limit compares major and minor versions before resolving `latest`. If the SDK lookup
 fails, the command exits with an error. Without `--current-xcode`, there is no SDK limit.
-To check which destinations a particular scheme supports, use `xcodebuild -showdestinations`.
+
+### Only simulators supported by a scheme
+
+Use `--scheme` to limit the results to simulators that `xcodebuild -showdestinations` lists for that scheme.
+This takes the deployment target and the scheme's supported platforms into account.
+Add `--project` or `--workspace` (not both) if the scheme is not in the current directory.
+
+```bash
+destination=$(findsimulator --workspace MyApp.xcworkspace --scheme MyApp -m latest iPhone) || exit 1
+xcrun xcodebuild test -workspace MyApp.xcworkspace -scheme MyApp -destination "$destination"
+```
+
+The scheme filter is applied before resolving `latest`, so `-m latest` picks the newest runtime the scheme accepts.
+With `--pairs`, the phone must be a destination of the scheme.
+If `xcodebuild` fails, for example because the scheme does not exist, the command exits with its error.
+Listing the destinations can take several seconds, because `xcodebuild` resolves the project's packages first.
 
 ## Examples
 Find the first iOS simulator whose name contains 'iPhone 1', starting with the newest runtime.
@@ -146,7 +161,7 @@ You should see the tool respond like this:
 OVERVIEW: Interface to simctl in order to get suitable strings for destinations
 for the xcodebuild command.
 
-USAGE: findsimulator [--os-type <os-type>] [--regex-pattern <regex-pattern>] [--major-os-version <major-os-version>] [--sub-os-version <sub-os-version>] [--boot-state <boot-state>] [--current-xcode] [--pairs ...] [--list-all ...] [--uuid-only ...] [--version ...] [<name-contains>]
+USAGE: findsimulator [--os-type <os-type>] [--regex-pattern <regex-pattern>] [--major-os-version <major-os-version>] [--sub-os-version <sub-os-version>] [--boot-state <boot-state>] [--current-xcode] [--scheme <scheme>] [--project <project>] [--workspace <workspace>] [--pairs ...] [--list-all ...] [--uuid-only ...] [--version ...] [<name-contains>]
 
 ARGUMENTS:
   <name-contains>         A simple 'string contains' check on the name of the
@@ -173,6 +188,14 @@ OPTIONS:
   --current-xcode         Exclude runtimes newer than the selected Xcode's
                           simulator SDK before resolving 'latest'. Checks both
                           devices with --pairs.
+  --scheme <scheme>       Only return simulators which are valid destinations
+                          for this scheme, as listed by 'xcodebuild
+                          -showdestinations'. Applied before resolving
+                          'latest'.
+  --project <project>     The Xcode project containing --scheme. Requires
+                          --scheme.
+  --workspace <workspace> The Xcode workspace containing --scheme. Requires
+                          --scheme.
   -p, --pairs             Find iPhone Simulator in available iPhone/Watch Pairs.
   -l, --list-all          List all available and matching simulators.
   -u, --uuid-only         Only return the UUID of the found simulator. Only

@@ -8,7 +8,7 @@
 import Foundation
 import ArgumentParser
 
-private let marketingVersion = "0.4"
+private let marketingVersion = "0.5.0"
 
 struct findsimulator: ParsableCommand {
     static let configuration = CommandConfiguration(
@@ -33,6 +33,15 @@ struct findsimulator: ParsableCommand {
     @Flag(help: "Exclude runtimes newer than the selected Xcode's simulator SDK before resolving 'latest'. Checks both devices with --pairs.")
     var currentXcode = false
 
+    @Option(help: "Only return simulators which are valid destinations for this scheme, as listed by 'xcodebuild -showdestinations'. Applied before resolving 'latest'.")
+    var scheme: String?
+
+    @Option(help: "The Xcode project containing --scheme. Requires --scheme.")
+    var project: String?
+
+    @Option(help: "The Xcode workspace containing --scheme. Requires --scheme.")
+    var workspace: String?
+
     @Flag(name: .shortAndLong, help: "Find iPhone Simulator in available iPhone/Watch Pairs.")
     var pairs: Int
 
@@ -48,6 +57,17 @@ struct findsimulator: ParsableCommand {
     @Argument(help: "A simple 'string contains' check on the name of the simulator. Use the [-r | --regex-pattern] option for more finegrained searches instead.")
     var nameContains = ""
     
+    func validate() throws {
+        if project != nil,
+           workspace != nil {
+            throw ValidationError("Use either --project or --workspace, not both.")
+        }
+        if project != nil || workspace != nil,
+           scheme == nil {
+            throw ValidationError("--project and --workspace require --scheme.")
+        }
+    }
+
     mutating func run() throws {
         guard version != 1 else {
             printVersion()
@@ -59,7 +79,8 @@ struct findsimulator: ParsableCommand {
             minorVersionFilter: subOSVersion,
             nameFilter: nameContains,
             regexPattern: regexPattern,
-            currentXcode: currentXcode
+            currentXcode: currentXcode,
+            schemeDestinations: scheme.map { SchemeDestinations(project: project, workspace: workspace, scheme: $0) }
         )
         if pairs == 1 {
             let sims = (try controller.filterSimulatorPairs()).sorted(by: { $0.name > $1.name})

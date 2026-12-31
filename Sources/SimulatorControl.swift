@@ -29,6 +29,7 @@ struct SimulatorControl {
     let nameFilter: String
 
     private let currentXcode: Bool
+    private let schemeDestinations: SchemeDestinations?
     private let shell: Shell
     private let decoder = JSONDecoder()
 
@@ -41,6 +42,7 @@ struct SimulatorControl {
         nameFilter: String,
         regexPattern: String,
         currentXcode: Bool = false,
+        schemeDestinations: SchemeDestinations? = nil,
         shell: Shell = ShellCommand()
     ) {
         self.osFilter = osFilter
@@ -49,6 +51,7 @@ struct SimulatorControl {
         self.nameFilter = nameFilter
         self.regexPattern = regexPattern
         self.currentXcode = currentXcode
+        self.schemeDestinations = schemeDestinations
         self.shell = shell
     }
 
@@ -58,7 +61,11 @@ struct SimulatorControl {
     /// - Returns: One `OsVersion` per runtime containing matching simulators, or an empty array if no simulators match.
     func filterSimulators(bootState: String = "all") throws -> [OsVersion] {
         let list = try simulatorList(pattern: nameFilter).get()
-        let versions = try availableVersions(in: list, for: osFilter)
+        var versions = try availableVersions(in: list, for: osFilter)
+        // Restrict to the scheme before resolving 'latest', so it cannot pick a runtime the scheme rejects.
+        if let ids = try schemeDestinationIDs() {
+            versions = versions.restricted(to: ids)
+        }
         // By default, 'latest' refers to installed versions before device filters.
         if currentXcode {
             let matches = versions.matchingDevices(regexPattern: regexPattern, bootState: bootState)
@@ -70,8 +77,11 @@ struct SimulatorControl {
     /// Find iPhone simulators with paired Apple Watch simulators.
     /// - Returns: Array of SimulatorInfo objects containing available iPhone simulators, which have paired AppleWatch simulators.
     func filterSimulatorPairs() throws -> [SimulatorInfo] {
-        let pairs = try phonesPairedWithWatch().get().pairs.values.filter {
+        var pairs = try phonesPairedWithWatch().get().pairs.values.filter {
             $0.isAvailable && (nameFilter.isEmpty || $0.phone.name.contains(nameFilter))
+        }
+        if let ids = try schemeDestinationIDs() {
+            pairs.removeAll { !ids.contains($0.phone.udid) }
         }
         guard currentXcode, !pairs.isEmpty else { return pairs.map(\.phone) }
 
@@ -142,8 +152,14 @@ struct SimulatorControl {
         return (major, minor)
     }
 
+    private func schemeDestinationIDs() throws -> Set<String>? {
+        guard let schemeDestinations else { return nil }
+        let data = try shell.execute(program: "/usr/bin/xcrun", with: schemeDestinations.arguments).get()
+        return SchemeDestinations.destinationIDs(in: String(decoding: data, as: UTF8.self))
+    }
+
     // MARK: - Interface to simctl command line tool
-    
+
     private func simulatorList(pattern: String) -> Result<SimulatorListResult, Error> {
         var arguments = ["simctl", "list", "devices", "-j"]
         if !pattern.isEmpty {
@@ -167,6 +183,14 @@ struct SimulatorControl {
 }
 
 private extension Array where Element == OsVersion {
+    func restricted(to ids: Set<String>) -> [OsVersion] {
+        compactMap { os in
+            let matches = os.simulators.filter { ids.contains($0.udid) }
+            guard !matches.isEmpty else { return nil }
+            return OsVersion(name: os.name, majorVersion: os.majorVersion, minorVersion: os.minorVersion, simulators: matches)
+        }
+    }
+
     func matchingDevices(regexPattern: String, bootState: String) -> [OsVersion] {
         let regex = regexPattern.isEmpty ? nil : try? Regex(regexPattern)
         guard regex != nil || bootState != "all" else { return self }
